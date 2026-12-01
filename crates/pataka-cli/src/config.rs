@@ -352,3 +352,39 @@ pub fn status() -> Result<i32> {
     );
     Ok(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_list_maps_to_its_category() {
+        assert_eq!(ListKind::Person.category(), Some(Category::Person));
+        assert_eq!(ListKind::Place.category(), Some(Category::Address));
+        assert_eq!(ListKind::Affiliation.category(), Some(Category::Affiliation));
+        assert_eq!(ListKind::Health.category(), Some(Category::Health));
+        assert_eq!(
+            ListKind::Tapu.category(),
+            None,
+            "tapu terms block, they are not redacted"
+        );
+        assert_eq!(ListKind::Allow.category(), None);
+    }
+
+    /// Checked before the store is opened, so these never touch real settings.
+    #[test]
+    fn terms_must_be_1_to_200_characters() {
+        for bad in [String::new(), "   ".into(), "ā".repeat(201)] {
+            assert!(
+                matches!(lists_add(ListKind::Person, &bad), Err(Error::Invalid(_))),
+                "{} chars",
+                bad.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn cited_authors_takes_show_hide_or_ask() {
+        assert!(matches!(cited_authors("sometimes"), Err(Error::Invalid(_))));
+    }
+}

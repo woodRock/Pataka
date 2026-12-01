@@ -9,6 +9,12 @@ log "clippy (warnings are errors)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 log "tests"
 cargo test --workspace --locked
+if command -v node >/dev/null 2>&1; then
+  log "UI tests (node --test, no dependencies)"
+  node --test tests/ui/*.test.mjs
+else
+  log "skipping UI tests: install Node.js to run them"
+fi
 if command -v cargo-audit >/dev/null 2>&1; then
   log "cargo audit (known vulnerabilities in dependencies)"
   cargo audit
