@@ -301,7 +301,12 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
 }
 
 /// Handle one JSON-RPC message. `None` for a notification (HTTP 202).
-pub async fn handle(ctx: &McpContext, msg: &Value) -> Option<Value> {
+///
+/// `ctx` opens the account store. Only `tools/call` opens it, so Claude Code
+/// can connect, list tools, ping, even while Pātaka is locked; a call then
+/// fails as a tool error. Refusing the connection itself makes Claude Code
+/// mark the server as needing an OAuth sign-in, which it does not have.
+pub async fn handle(ctx: impl FnOnce() -> Result<McpContext>, msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg["method"].as_str().unwrap_or("");
     Some(match method {
@@ -325,7 +330,11 @@ pub async fn handle(ctx: &McpContext, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = msg["params"]["name"].as_str().unwrap_or("");
             let args = msg["params"]["arguments"].clone();
-            match call(ctx, name, &args).await {
+            let result = match ctx() {
+                Ok(ctx) => call(&ctx, name, &args).await,
+                Err(e) => Err(e),
+            };
+            match result {
                 Ok(text) => reply(
                     &id,
                     json!({"content": [{"type": "text", "text": text}], "isError": false}),

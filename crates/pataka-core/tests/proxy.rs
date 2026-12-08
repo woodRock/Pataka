@@ -447,14 +447,34 @@ async fn nothing_is_sent_while_locked() {
     assert!(events.iter().any(|e| e["error"].is_string()), "{events:?}");
 
     // The MCP server and the controls that use the vault refuse too.
+    // Claude Code may still connect: an HTTP refusal reads to it as "needs
+    // OAuth sign-in", cached across sessions. Tool calls fail as tool errors.
     let (status, v) = rig
         .post(
             &format!("{base}/pataka/mcp"),
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
         )
         .await;
-    assert_eq!(status, 403);
-    assert_eq!(v["error"], "Pātaka is locked.");
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["result"]["serverInfo"]["name"], pataka_core::mail::SERVER_NAME);
+    let (status, v) = rig
+        .post(
+            &format!("{base}/pataka/mcp"),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["result"]["tools"].as_array().is_some_and(|t| !t.is_empty()), "{v}");
+    let (status, v) = rig
+        .post(
+            &format!("{base}/pataka/mcp"),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                   "params": {"name": "search", "arguments": {"query": "in:inbox"}}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("pataka unlock"), "{v}");
     for (path, body) in [
         ("restore", json!({"value": "x"})),
         ("cited-authors", json!({"show": true})),
@@ -615,7 +635,12 @@ async fn mcp_endpoint_refuses_what_it_should() {
 
     // A host without a mail store (the default) refuses rather than failing open.
     let (s, v) = rig.post(&format!("{with_mail}/pataka/mcp"), list).await;
-    assert_eq!(s, 403);
-    assert!(v["error"].as_str().unwrap().contains("not available"), "{v}");
+    assert_eq!(s, 200, "{v}");
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                      "params": {"name": "search", "arguments": {"query": "x"}}});
+    let (s, v) = rig.post(&format!("{with_mail}/pataka/mcp"), call).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("not available"), "{v}");
     assert!(rig.seen().is_empty());
 }

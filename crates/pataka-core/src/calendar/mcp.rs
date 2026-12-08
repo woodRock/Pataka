@@ -413,7 +413,10 @@ fn reply(id: &Value, result: Value) -> Value {
 }
 
 /// Handle one JSON-RPC message. `None` for a notification (HTTP 202).
-pub async fn handle(ctx: &McpContext, msg: &Value) -> Option<Value> {
+///
+/// `ctx` opens the account store. Only `tools/call` opens it: see
+/// [`crate::mail::mcp::handle`] about why.
+pub async fn handle(ctx: impl FnOnce() -> Result<McpContext>, msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg["method"].as_str().unwrap_or("");
     Some(match method {
@@ -437,7 +440,11 @@ pub async fn handle(ctx: &McpContext, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = msg["params"]["name"].as_str().unwrap_or("");
             let args = msg["params"]["arguments"].clone();
-            match call(ctx, name, &args).await {
+            let result = match ctx() {
+                Ok(ctx) => call(&ctx, name, &args).await,
+                Err(e) => Err(e),
+            };
+            match result {
                 Ok(text) => reply(
                     &id,
                     json!({"content": [{"type": "text", "text": text}], "isError": false}),

@@ -306,28 +306,32 @@ impl LocalServer {
         }
     }
 
-    /// Answer one message, or refuse with a response (no account store).
+    /// Answer one message. Tool calls open the account store; the rest do not.
     async fn handle(
         self,
         st: &ProxyState,
         session: &Session,
         msg: &Value,
-    ) -> std::result::Result<Option<Value>, Response> {
-        let refused = |e: Error| json_response(StatusCode::FORBIDDEN, serde_json::json!({"error": e.to_string()}));
+    ) -> Option<Value> {
         let audit = st.host.audit_path();
         let korero = session.korero.clone();
-        Ok(match self {
+        // No account store: a tool error, never an HTTP refusal.
+        match self {
             LocalServer::Mail => {
-                let vault = st.host.mail().map_err(refused)?;
-                let ctx = crate::mail::mcp::McpContext { vault, audit, korero };
-                crate::mail::mcp::handle(&ctx, msg).await
+                let ctx = || {
+                    let vault = st.host.mail()?;
+                    Ok(crate::mail::mcp::McpContext { vault, audit, korero })
+                };
+                crate::mail::mcp::handle(ctx, msg).await
             }
             LocalServer::Calendar => {
-                let vault = st.host.calendar().map_err(refused)?;
-                let ctx = crate::calendar::mcp::McpContext { vault, audit, korero };
-                crate::calendar::mcp::handle(&ctx, msg).await
+                let ctx = || {
+                    let vault = st.host.calendar()?;
+                    Ok(crate::calendar::mcp::McpContext { vault, audit, korero })
+                };
+                crate::calendar::mcp::handle(ctx, msg).await
             }
-        })
+        }
     }
 }
 
@@ -368,24 +372,31 @@ async fn local_mcp(
             serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}),
         );
     };
-    if st.host.status()["locked"] == true {
-        return json_response(StatusCode::FORBIDDEN, serde_json::json!({"error": "Pātaka is locked."}));
-    }
     // The server is self-contained, so it is equally safe from a terminal,
     // the Claude desktop app or the Pātaka app: placeholders this session
     // issued are put back into the arguments here, on this computer, and
     // every result is redacted with the same vault before it leaves.
     let is_call = msg["method"] == "tools/call";
+    // Locked: still answer initialize, ping, tools/list, so Claude Code stays
+    // connected (an HTTP refusal reads to it as "needs OAuth sign-in", which
+    // it caches across sessions). Tool calls get a fixed tool error, sent
+    // without redaction: it holds nothing from the user, while the redactor
+    // needs the unlocked key.
+    if is_call && st.host.status()["locked"] == true {
+        return json_response(
+            StatusCode::OK,
+            serde_json::json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                "content": [{"type": "text", "text": format!("{}: Pātaka is locked. Run `pataka unlock`, then try again.", server.title())}],
+                "isError": true}}),
+        );
+    }
     if is_call {
         redact::restore_strings(
             &mut msg["params"]["arguments"],
             &session.vault.lock().unwrap_or_else(|p| p.into_inner()),
         );
     }
-    let answer = match server.handle(st, session, &msg).await {
-        Ok(a) => a,
-        Err(refused) => return refused,
-    };
+    let answer = server.handle(st, session, &msg).await;
     match answer {
         Some(mut v) if is_call => {
             let text = v["result"]["content"][0]["text"]
